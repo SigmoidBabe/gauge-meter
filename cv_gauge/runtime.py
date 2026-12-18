@@ -2,6 +2,7 @@
 import math
 
 from .engine import GaugeEngine
+from .motion import estimate, grayscale
 
 
 def _number(value, name):
@@ -108,7 +109,12 @@ class GaugeRuntime:
         threshold = _number(cfg.get('angle_change_threshold', 1.0), 'angle_change_threshold')
         if not 0 < threshold <= 180:
             raise ValueError('angle_change_threshold must be greater than 0 and at most 180')
+        motion_threshold = _number(cfg.get('camera_shift_threshold_pixels', 3.0), 'camera_shift_threshold_pixels')
+        if motion_threshold <= 0:
+            raise ValueError('camera_shift_threshold_pixels must be greater than 0')
         self.sessions[sid] = {'camera': camera, 'zones': parsed, 'threshold': threshold,
+                              'motion_threshold': motion_threshold, 'motion_reference': None,
+                              'camera_shifted': False,
                               'angles': {}, 'sequence': None, 'timestamp': None}
 
     def process_frame(self, frame, session_ids):
@@ -123,13 +129,27 @@ class GaugeRuntime:
         if not states:
             return {}
         detections = self.engine.infer(frame['image'])
+        gray = grayscale(frame['image'])
         results = {}
         for sid, state in states:
             if ((state['sequence'] is not None and frame['sequence'] <= state['sequence']) or
                     (state['timestamp'] is not None and frame['timestamp_ns'] <= state['timestamp'])):
                 state['angles'].clear()
+                state['motion_reference'] = None
             state['sequence'], state['timestamp'] = frame['sequence'], frame['timestamp_ns']
+            reference = state['motion_reference']
+            if reference is None or reference.shape != gray.shape:
+                state['motion_reference'] = gray
+                state['camera_shifted'] = False
+                motion = {'status': 'initializing', 'moved': None, 'shift_pixels': None, 'valid_fraction': 0.0}
+            else:
+                motion = estimate(reference, gray, state['motion_threshold'])
             readings, events, frame_boxes = [], [], []
+            if motion['moved'] is not None:
+                if motion['moved'] and not state['camera_shifted']:
+                    events.append({'data': {'event_type': 'camera_shifted', 'message': 'Camera Shifted',
+                                            'camera_motion': motion}, 'boxes': []})
+                state['camera_shifted'] = motion['moved']
             for zone in state['zones']:
                 # NMS produces descending confidence; choose one gauge per zone.
                 detection = next((d for d in detections if zone['points'] is None or _inside([(d[0]+d[2])/2, (d[1]+d[3])/2], zone['points'])), None)
@@ -155,10 +175,10 @@ class GaugeRuntime:
                 readings.append(reading)
                 frame_boxes.append(box)
                 previous = state['angles'].get(zone['id'])
-                if previous is None or _difference(angle, previous) >= state['threshold']:
-                    events.append({'data': reading, 'boxes': [box]})
+                if not state['camera_shifted'] and (previous is None or _difference(angle, previous) >= state['threshold']):
+                    events.append({'data': {**reading, 'event_type': 'angle_change'}, 'boxes': [box]})
                     state['angles'][zone['id']] = angle
-            results[sid] = {'snapshot': {'gauges': readings}, 'frame_boxes': frame_boxes, 'events': events}
+            results[sid] = {'snapshot': {'gauges': readings, 'camera_motion': motion}, 'frame_boxes': frame_boxes, 'events': events}
         return results
 
     def close_session(self, session_id):
