@@ -49,7 +49,7 @@ class GaugeEngine:
         # Match the half-pixel sampling used by standard bilinear image resizing.
         yy = cp.clip((cp.arange(nh, dtype=cp.float32) + .5) * h / nh - .5, 0, h - 1)
         xx = cp.clip((cp.arange(nw, dtype=cp.float32) + .5) * w / nw - .5, 0, w - 1)
-        grid = cp.meshgrid(yy, xx, indexing='ij')
+        grid = cp.stack(cp.meshgrid(yy, xx, indexing='ij'))
         batch = cp.full((8, 3, self.height, self.width), 114 / 255, dtype=self.input_dtype)
         for channel in range(3):
             resized = map_coordinates(image[:, :, 2 - channel].astype(cp.float32), grid, order=1, mode='nearest')
