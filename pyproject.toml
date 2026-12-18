@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cv-gauge-runtime"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["numpy", "cupy-cuda12x", "tensorrt"]
+
+[project.entry-points."cv_demo.runtimes"]
+"cv.gauge" = "cv_gauge.runtime:GaugeRuntime"
+
+[tool.setuptools.packages.find]
+where = ["."]

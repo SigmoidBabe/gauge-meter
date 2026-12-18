@@ -1,0 +1,14 @@
+- runtime_id: cv.gauge
+  package:
+    repository: https://github.com/SigmoidBabe/gauge-meter.git
+    entry_point: cv.gauge
+  config:
+    engine_path: /models/gauge_pose.engine
+    confidence: 0.3
+    keypoint_confidence: 0.3
+    iou_threshold: 0.45
+  capabilities:
+    - id: cv.gauge
+      output_modes:
+        - periodic
+        - event
