@@ -39,14 +39,17 @@ def _difference(a, b):
 
 class GaugeRuntime:
     def __init__(self, config):
-        if not isinstance(config, dict) or not isinstance(config.get('engine_path'), str) or not config['engine_path']:
-            raise ValueError('config.engine_path is required')
+        model = config.get('model') if isinstance(config, dict) else None
+        keypoint_model = model.get('gauge_keypoint') if isinstance(model, dict) else None
+        engine_path = keypoint_model.get('engine') if isinstance(keypoint_model, dict) else None
+        if not isinstance(engine_path, str) or not engine_path:
+            raise ValueError('config.model.gauge_keypoint.engine is required')
         confidence = _number(config.get('confidence', 0.3), 'confidence')
         keypoint = _number(config.get('keypoint_confidence', 0.3), 'keypoint_confidence')
         iou = _number(config.get('iou_threshold', 0.45), 'iou_threshold')
         if any(not 0 <= n <= 1 for n in (confidence, keypoint, iou)):
             raise ValueError('confidence and IoU thresholds must be between 0 and 1')
-        self.engine = GaugeEngine(config['engine_path'], confidence, keypoint, iou)
+        self.engine = GaugeEngine(engine_path, confidence, keypoint, iou)
         self.sessions = {}
 
     def create_session(self, session):
@@ -61,10 +64,23 @@ class GaugeRuntime:
         parsed = []
         ids = set()
         references = {}
+        reference_threshold = None
         for index, zone in enumerate(zones):
             if not isinstance(zone, dict):
                 raise ValueError('each zone must be an object')
+            zone_config = zone.get('config', {})
+            if not isinstance(zone_config, dict):
+                raise ValueError('zone config must be an object')
+            threshold = zone_config.get('angle_change_threshold')
+            if threshold is not None:
+                threshold = _number(threshold, 'angle_change_threshold')
+                if not 0 < threshold <= 180:
+                    raise ValueError('angle_change_threshold must be greater than 0 and at most 180')
             if zone.get('type') == 'point':
+                if threshold is not None:
+                    if reference_threshold is not None and reference_threshold != threshold:
+                        raise ValueError('point zone angle_change_threshold values must match')
+                    reference_threshold = threshold
                 name = zone.get('zone_name')
                 if name not in ('minimum point', 'maximum point'):
                     raise ValueError('point zone_name must be minimum point or maximum point')
@@ -86,13 +102,15 @@ class GaugeRuntime:
             if not isinstance(points, list) or len(points) < 3:
                 raise ValueError('zone points must contain at least three vertices')
             polygon = [_point(p, 'zone point') for p in points]
-            parsed.append({'id': zone_id, 'points': polygon, 'raw': zone})
+            parsed.append({'id': zone_id, 'points': polygon, 'raw': zone, 'threshold': threshold})
         if references and len(references) != 2:
             raise ValueError('both minimum point and maximum point zones are required')
         if not parsed and references:
-            parsed.append({'id': 'gauge', 'points': None, 'raw': {}})
+            parsed.append({'id': 'gauge', 'points': None, 'raw': {}, 'threshold': None})
         for zone in parsed:
             raw = zone.pop('raw')
+            if zone['threshold'] is None:
+                zone['threshold'] = reference_threshold if reference_threshold is not None else 1.0
             if references:
                 zone['min_point'] = references['minimum point']
                 zone['max_point'] = references['maximum point']
@@ -106,13 +124,10 @@ class GaugeRuntime:
         cfg = session.get('config') or {}
         if not isinstance(cfg, dict):
             raise ValueError('session config must be an object')
-        threshold = _number(cfg.get('angle_change_threshold', 1.0), 'angle_change_threshold')
-        if not 0 < threshold <= 180:
-            raise ValueError('angle_change_threshold must be greater than 0 and at most 180')
         motion_threshold = _number(cfg.get('camera_shift_threshold_pixels', 3.0), 'camera_shift_threshold_pixels')
         if motion_threshold <= 0:
             raise ValueError('camera_shift_threshold_pixels must be greater than 0')
-        self.sessions[sid] = {'camera': camera, 'zones': parsed, 'threshold': threshold,
+        self.sessions[sid] = {'camera': camera, 'zones': parsed,
                               'motion_threshold': motion_threshold, 'motion_reference': None,
                               'camera_shifted': False,
                               'angles': {}, 'sequence': None, 'timestamp': None}
@@ -175,7 +190,7 @@ class GaugeRuntime:
                 readings.append(reading)
                 frame_boxes.append(box)
                 previous = state['angles'].get(zone['id'])
-                if not state['camera_shifted'] and (previous is None or _difference(angle, previous) >= state['threshold']):
+                if not state['camera_shifted'] and (previous is None or _difference(angle, previous) >= zone['threshold']):
                     events.append({'data': {**reading, 'event_type': 'angle_change'}, 'boxes': [box]})
                     state['angles'][zone['id']] = angle
             results[sid] = {'snapshot': {'gauges': readings, 'camera_motion': motion}, 'frame_boxes': frame_boxes, 'events': events}
